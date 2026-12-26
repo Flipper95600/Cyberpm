@@ -18,6 +18,17 @@ class HydraVeredito(unittest.TestCase):
         self.assertIn('aluno', texto); self.assertIn('rede2026', texto)
         self.assertIn('Troque a senha', texto)
 
+    def test_login_nao_confunde_campo_misc(self):
+        # A linha real do http-post-form traz um campo misc: com "/login:...".
+        linha = ('[33265][http-post-form] host: 127.0.0.1   '
+                 'misc: /login:user=^USER^&pass=^PASS^:F=LOGIN_INVALIDO   '
+                 'login: aluno   password: rede2026\n')
+        titulo, detalhe = summarize_result([linha], 0, False)
+        self.assertEqual(titulo, 'SENHA ENCONTRADA')
+        texto = '\n'.join(detalhe)
+        self.assertIn('usuário: aluno  senha: rede2026', texto)
+        self.assertNotIn('^USER^', texto)
+
     def test_nenhuma_senha(self):
         titulo, detalhe = summarize_result(['0 valid passwords found\n'], 0, False)
         self.assertEqual(titulo, 'NENHUMA SENHA DA LISTA FUNCIONOU')

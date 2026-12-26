@@ -70,9 +70,11 @@ def form_command(executable, target, service, username, wordlist, port='', tasks
     return args
 
 
+# O login e a senha são os campos finais da linha; login/senha são tokens sem espaço.
+# Âncoras em tokens evitam capturar o campo misc: (que pode conter "/login:...").
 CREDENCIAL = re.compile(
-    r'\[\d+\]\[[\w-]+\]\s+host:\s*(?P<host>\S+).*?login:\s*(?P<login>.*?)\s+password:\s*(?P<senha>.*\S)',
-    re.IGNORECASE)
+    r'\[\d+\]\[[\w-]+\]\s+host:\s*\S+.*?\blogin:\s*(?P<login>\S+)\s+password:\s*(?P<senha>\S.*?)\s*$',
+    re.IGNORECASE | re.MULTILINE)
 _ERROS = ('could not connect', 'can not connect', 'all children died', 'connection refused',
           'connection reset', 'connection error', 'name or service not known',
           'reduce the tasks', 'rejected', 'timeout')
