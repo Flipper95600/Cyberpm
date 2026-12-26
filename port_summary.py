@@ -2,6 +2,8 @@
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from service_context import next_steps, service_note
+
 
 def summarize(path, host, exit_code=0):
     lines = ['RESUMO DA REVISÃO DE PORTAS', 'Alvo solicitado: '+host,
@@ -17,23 +19,46 @@ def summarize(path, host, exit_code=0):
     if partial:
         lines.append('REVISÃO PARCIAL: a execução não terminou normalmente; resultados limitados.')
     ports = root.findall('host/ports/port')
+    # Conta as portas abertas antes do detalhe, para o cabeçalho e os próximos passos.
+    abertas = [port for port in ports
+               if (port.find('state') is not None and port.find('state').get('state') == 'open')]
+    sensiveis = []
+    if abertas:
+        resumo = []
+        for port in abertas:
+            numero = int(port.get('portid')) if (port.get('portid') or '').isdigit() else None
+            nota = service_note(numero) if numero is not None else None
+            etiqueta = port.get('portid', '?')
+            if nota:
+                etiqueta += f' ({nota[0]})'
+                if nota[1]:
+                    sensiveis.append(f"{port.get('portid')} {nota[0]}")
+            resumo.append(etiqueta)
+        lines.append(f'PORTAS ABERTAS: {len(abertas)} — ' + ', '.join(resumo))
+        if sensiveis:
+            lines.append('ATENÇÃO: serviços sensíveis expostos (' + ', '.join(sensiveis)
+                         + '). Exposição observada, não vulnerabilidade confirmada.')
     observed = 0
-    for port in ports:
-        state = port.find('state')
-        if state is None or state.get('state') != 'open':
-            continue
+    for port in abertas:
         observed += 1
         where = port.get('portid', '?')+'/'+port.get('protocol', '?')
         service = port.find('service')
         name = 'não identificado' if service is None else ' '.join(filter(None, (
             service.get('name'), service.get('product'), service.get('version'))))
-        lines += ['', f'INFORMATIVO — {where}: {name}',
+        numero = int(port.get('portid')) if (port.get('portid') or '').isdigit() else None
+        nota = service_note(numero) if numero is not None else None
+        marca = 'ATENÇÃO' if (nota and nota[1]) else 'INFORMATIVO'
+        lines += ['', f'{marca} — {where}: {name}',
                   'Como achou: Nmap registrou estado open e a identificação acima.']
+        if nota:
+            lines.append('Serviço típico: ' + nota[2])
         scripts = {s.get('id'): s.get('output', '') for s in port.findall('script')}
         headers = scripts.get('http-headers', '')
         if 'cloudflare' in (name+' '+headers).lower():
             lines += ['Contexto: resposta identificada como proxy Cloudflare; não comprova acesso direto ao servidor de origem.',
                       'Correção: confira a política do proxy e as restrições de acesso à origem antes de alterar portas.']
+        elif nota:
+            lines.append('Correção: ' + nota[3])
         else:
             lines.append('Correção: compare a exposição com a política do projeto; restrinja serviços desnecessários a clientes autorizados.')
         if headers:
@@ -50,6 +75,8 @@ def summarize(path, host, exit_code=0):
                   'Exploração: nenhuma demonstrada por esta coleta de metadados.']
     if not observed:
         lines.append('Nenhuma porta aberta registrada no XML; isso não comprova ausência de serviços ou falhas.')
+    else:
+        lines += ['', *next_steps(sensiveis)]
     lines += ['', 'CONCLUSÃO: nenhuma vulnerabilidade confirmada por esta revisão de metadados.',
               'Isto não significa que o alvo está seguro. Exige testes específicos da aplicação, autenticação e configuração.',
               'O resumo cobre somente os endereços/portas efetivamente examinados; outros IPs do domínio podem não ter sido testados.']

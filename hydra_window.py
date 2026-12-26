@@ -70,6 +70,73 @@ def form_command(executable, target, service, username, wordlist, port='', tasks
     return args
 
 
+CREDENCIAL = re.compile(
+    r'\[\d+\]\[[\w-]+\]\s+host:\s*(?P<host>\S+).*?login:\s*(?P<login>.*?)\s+password:\s*(?P<senha>.*\S)',
+    re.IGNORECASE)
+_ERROS = ('could not connect', 'can not connect', 'all children died', 'connection refused',
+          'connection reset', 'connection error', 'name or service not known',
+          'reduce the tasks', 'rejected', 'timeout')
+
+
+def summarize_result(lines, exit_code, stopped=False):
+    """Veredito claro do Hydra a partir da saída, código de saída e interrupção.
+
+    Devolve (titulo, [linhas de detalhe]). Não é prova de nada além do que o Hydra relatou.
+    """
+    achados, erros, concluiu, zero = [], [], False, False
+    for linha in lines:
+        correspondencia = CREDENCIAL.search(linha)
+        if correspondencia:
+            par = (correspondencia['login'].strip(), correspondencia['senha'].strip())
+            if par not in achados:
+                achados.append(par)
+        baixa = linha.lower()
+        if 'valid password found' in baixa:
+            concluiu = True
+            if baixa.lstrip().startswith('0 ') or ' 0 valid password' in baixa:
+                zero = True
+        if '[error]' in baixa or any(marca in baixa for marca in _ERROS):
+            erros.append(linha.strip())
+
+    if achados:
+        detalhe = ['O Hydra aceitou estas credenciais no serviço testado:']
+        detalhe += [f'  • usuário: {login or "(vazio)"}  senha: {senha}' for login, senha in achados]
+        detalhe += ['', 'O que significa: a conta aceita essa senha. Isso é um acesso válido, não um palpite.',
+                    'Próximos passos:',
+                    '- Troque a senha por uma forte e única e avise o responsável pela conta.',
+                    '- Verifique se há múltiplo fator e se essa conta deveria aceitar login remoto.',
+                    '- Registre a evidência; não reutilize a credencial além do escopo autorizado.']
+        return 'SENHA ENCONTRADA', detalhe
+
+    if stopped:
+        return 'INTERROMPIDO', [
+            'Você parou o teste antes do fim. O resultado é parcial e não cobre toda a lista.',
+            'Próximos passos: rode de novo sem interromper para concluir a lista.']
+
+    if erros and not concluiu:
+        amostra = erros[-3:]
+        return 'NÃO CONCLUÍDO (possível bloqueio ou erro de conexão)', [
+            'O Hydra não terminou a lista por erros de conexão ou possível bloqueio do serviço.',
+            'Mensagens observadas:', *(f'  {linha}' for linha in amostra),
+            '', 'Isto não quer dizer que a senha está certa ou errada: o teste não concluiu.',
+            'Próximos passos:',
+            '- Reduza as conexões paralelas (campo Conexões) e aumente o intervalo.',
+            '- Confirme host, porta e serviço corretos e que o serviço está acessível daqui.',
+            '- O alvo pode ter bloqueio por tentativas; aguarde ou ajuste conforme a autorização.']
+
+    if concluiu or exit_code == 0:
+        return 'NENHUMA SENHA DA LISTA FUNCIONOU', [
+            'O Hydra testou a lista e nenhuma senha foi aceita para esse usuário no serviço.',
+            'Isto não prova que a conta é segura: depende da lista e do usuário usados.',
+            'Próximos passos:',
+            '- Experimente outra lista de senhas ou outro nome de usuário, se autorizado.',
+            '- Confirme que o marcador de falha (F=) do formulário está correto, em HTTP POST.']
+
+    return f'ENCERRADO (código {exit_code})', [
+        'O Hydra encerrou sem relatar senha válida nem concluir claramente.',
+        'Revise a saída acima e confira host, porta, serviço e as opções do formulário.']
+
+
 def save_wordlist(path, text):
     lines = list(dict.fromkeys(line for line in text.splitlines() if line))
     if not lines:
@@ -99,6 +166,8 @@ class HydraWindow(tk.Toplevel):
         self.events = queue.Queue()
         self.stop_event = threading.Event()
         self.running = False
+        self.current_tool = ''
+        self.result_lines = []
         self.executable = tk.StringVar(value=shutil.which('hydra') or '')
         self.target = tk.StringVar()
         self.service = tk.StringVar(value='ssh')
@@ -288,6 +357,8 @@ class HydraWindow(tk.Toplevel):
 
     def launch(self, args, tool='Hydra'):
         self.running = True
+        self.current_tool = tool
+        self.result_lines = []
         self.stop_event.clear()
         for widget in self.controls:
             widget.configure(state='disabled')
@@ -351,12 +422,20 @@ class HydraWindow(tk.Toplevel):
                 break
             if kind == 'log':
                 self.append(value)
+                self.result_lines.append(value)
             else:
                 self.running = False
                 for widget in self.controls:
                     widget.configure(state='normal')
                 self.service_box.configure(state='readonly')
                 self.stop_button.configure(state='disabled')
+                if getattr(self, 'current_tool', '') == 'Hydra':
+                    titulo, detalhe = summarize_result(
+                        self.result_lines, value, self.stop_event.is_set())
+                    self.append('\n' + '─' * 48 + f'\nRESULTADO: {titulo}\n' + '\n'.join(detalhe) + '\n')
+                    self.status.set('Resultado: ' + titulo)
+                    self.result_lines = []
+                    continue
                 if self.download_temp is not None:
                     try:
                         if value == 0 and not self.stop_event.is_set() and self.download_temp.stat().st_size:
